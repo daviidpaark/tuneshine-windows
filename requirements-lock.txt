@@ -7,7 +7,7 @@ clr_loader==0.3.1
 h11==0.16.0
 httpcore==1.0.9
 httpx==0.28.1
-idna==3.19
+idna==3.20
 packaging==26.3
 pefile==2024.8.26
 pillow==13.0.0
