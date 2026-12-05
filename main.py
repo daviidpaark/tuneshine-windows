@@ -60,6 +60,7 @@ class TuneshineWindowsApp:
         self._running = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._clear_timer_task: Optional[asyncio.Task] = None
+        self._retry_handle: Optional[asyncio.TimerHandle] = None
         self._ctrl_handler_ref = None
 
         self._register_win32_shutdown_handler()
@@ -104,8 +105,16 @@ class TuneshineWindowsApp:
     def on_toggle_enabled(self, enabled: bool):
         self.config.enabled = enabled
         if not enabled and self._loop:
+            if self._retry_handle:
+                self._retry_handle.cancel()
+                self._retry_handle = None
             asyncio.run_coroutine_threadsafe(self.hub_client.send_stopped(), self._loop)
         self.on_config_changed()
+
+    def _cancel_retry(self):
+        if self._retry_handle is not None:
+            self._retry_handle.cancel()
+            self._retry_handle = None
 
     async def on_media_update(self, track: TrackInfo):
         """Called whenever Windows media session changes."""
@@ -128,9 +137,10 @@ class TuneshineWindowsApp:
                 service_name=service_label,
                 item_id=f"{track.artist}-{track.title}",
             )
+            self._cancel_retry()
             if not success and self._loop:
                 # The listener only reports changes, so have it report this track again once the target may be back
-                self._loop.call_later(PUSH_RETRY_SECONDS, self.listener.invalidate_state)
+                self._retry_handle = self._loop.call_later(PUSH_RETRY_SECONDS, self.listener.invalidate_state)
 
             self.tray.update_state(
                 is_playing=True,
@@ -139,6 +149,7 @@ class TuneshineWindowsApp:
                 hub_error=self.hub_client.last_error if not success else None,
             )
         else:
+            self._cancel_retry()
             async def delayed_clear():
                 try:
                     await asyncio.sleep(self.config.clear_delay)
@@ -225,6 +236,7 @@ class TuneshineWindowsApp:
     def stop(self):
         logger.info("Stopping Tuneshine Windows Desktop Companion...")
         self._running = False
+        self._cancel_retry()
         self.listener.stop()
         self._on_exit_cleanup()
         if self.dashboard.window:

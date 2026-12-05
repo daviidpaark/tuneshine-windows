@@ -31,13 +31,24 @@ class TrayApp:
         self.current_status_text = "Idle"
         self.current_track_text = "No track playing"
         self._last_rendered_state: Optional[tuple] = None
+        self._icon_cache: dict[tuple[bool, bool], Image.Image] = {}
+        self._last_icon_key: tuple[bool, bool] = (False, False)
 
+        initial_icon = self._get_icon(False, False)
         self.icon = pystray.Icon(
             name="TuneshineWindows",
-            icon=create_default_icon(is_playing=False),
+            icon=initial_icon,
             title="Tuneshine Windows (Idle)",
             menu=self._build_menu(),
         )
+
+    def _get_icon(self, is_playing: bool, is_paused: bool) -> Image.Image:
+        key = (bool(is_playing), bool(is_paused))
+        cached = self._icon_cache.get(key)
+        if cached is None:
+            cached = create_default_icon(is_playing=key[0], is_paused=key[1])
+            self._icon_cache[key] = cached
+        return cached
 
     def _build_menu(self) -> pystray.Menu:
         mode_label = "Hub" if self.config.mode == "hub" else "Direct"
@@ -104,7 +115,10 @@ class TrayApp:
             self.current_track_text = "No active playback"
             tooltip = "Tuneshine: Idle"
 
-        self.icon.icon = create_default_icon(is_playing=is_playing, is_paused=is_paused)
+        icon_key = (bool(is_playing), bool(is_paused))
+        if icon_key != self._last_icon_key:
+            self._last_icon_key = icon_key
+            self.icon.icon = self._get_icon(*icon_key)
         self.icon.title = tooltip[:64]
         self.icon.menu = self._build_menu()
 
@@ -113,5 +127,11 @@ class TrayApp:
 
     def _exit(self, icon, item):
         self.icon.stop()
+        for cached in self._icon_cache.values():
+            try:
+                cached.close()
+            except Exception:
+                pass
+        self._icon_cache.clear()
         if self.on_exit_callback:
             self.on_exit_callback()

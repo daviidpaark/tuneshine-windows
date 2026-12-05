@@ -333,22 +333,30 @@ class MediaListener:
             except Exception:
                 current_session = None
 
+            all_app_ids = set()
+            for s in all_sessions:
+                try:
+                    aid = s.source_app_user_model_id or ""
+                    if aid:
+                        all_app_ids.add(aid)
+                except Exception:
+                    pass
+
+            curr_id = ""
             if current_session:
                 try:
                     curr_id = current_session.source_app_user_model_id or ""
                     if curr_id and not (self.config and self.config.is_app_ignored(curr_id)):
                         self._register_app_if_new(curr_id)
-                    self._attach_session_events(current_session)
+                    if not curr_id or curr_id not in all_app_ids:
+                        self._attach_session_events(current_session)
                 except Exception:
                     pass
 
-            # Build candidate list with current_session prioritized at head
-            candidate_sessions = []
-            if current_session:
-                candidate_sessions.append(current_session)
-            for s in all_sessions:
-                if s not in candidate_sessions:
-                    candidate_sessions.append(s)
+            # Build candidate list, adding current_session only if get_sessions() omitted its app
+            candidate_sessions = list(all_sessions)
+            if current_session and (not curr_id or curr_id not in all_app_ids):
+                candidate_sessions.insert(0, current_session)
 
             # Score each candidate session
             # Higher score = higher priority
@@ -391,7 +399,7 @@ class MediaListener:
                             score = 10
 
                         # OS active session gets preference bonus
-                        if s == current_session:
+                        if s == current_session or (curr_id and app_id == curr_id):
                             score += 5
 
                         if score > best_allowed_score:
@@ -400,7 +408,7 @@ class MediaListener:
                     else:
                         if is_playing:
                             score = 20
-                            if s == current_session:
+                            if s == current_session or (curr_id and app_id == curr_id):
                                 score += 5
                             if score > best_blocked_score:
                                 best_blocked_score = score

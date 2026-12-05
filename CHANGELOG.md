@@ -5,6 +5,11 @@ All notable changes to the `tuneshine-windows` desktop companion will be documen
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.17] - 2026-12-05
+
+### Fixed
+- **Performance:** Matched Windows `get_current_session()` by `app_id` so WinRT event listeners are not detached and re-attached on every poll, cached tray icon images across track changes, paused WebView IPC pushes while minimized, and cancelled stale push-retry timers.
+
 ## [0.3.16] - 2026-11-11
 
 ### Fixed

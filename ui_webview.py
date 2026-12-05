@@ -210,6 +210,10 @@ class WebviewDashboard:
             background_color="#0c0d12",
         )
         self.window.events.closing += self._on_closing
+        if hasattr(self.window.events, "minimized"):
+            self.window.events.minimized += self._on_minimized
+        if hasattr(self.window.events, "restored"):
+            self.window.events.restored += self._on_restored
 
     def _on_closing(self):
         # Hide window instead of terminating application
@@ -217,6 +221,19 @@ class WebviewDashboard:
         if self.window:
             self.window.hide()
             return False
+
+    def _on_minimized(self):
+        self.is_visible = False
+
+    def _on_restored(self):
+        self.is_visible = True
+        self.update_detected_apps()
+        if self.api.latest_track_dict and self.window:
+            try:
+                js_code = f"if (window.updateTrackInfo) {{ window.updateTrackInfo({json.dumps(self.api.latest_track_dict)}); }}"
+                self.window.run_js(js_code)
+            except Exception as e:
+                logger.debug(f"Could not push to webview on restore: {e}")
 
     def show(self):
         self.is_visible = True
