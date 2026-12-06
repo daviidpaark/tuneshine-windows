@@ -5,6 +5,11 @@ All notable changes to the `tuneshine-windows` desktop companion will be documen
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.18] - 2026-12-05
+
+### Changed
+- **Dashboard UI:** Removed the redundant Save Settings button (relying on live auto-save feedback), made detected-app Allow/Block actions match the active Filter Mode, flattened card chrome with unified emerald focus rings, enabled text selection on track and app IDs, cleared rapid toast timers, and synced filter mode state on dynamic updates.
+
 ## [0.3.17] - 2026-12-05
 
 ### Fixed
