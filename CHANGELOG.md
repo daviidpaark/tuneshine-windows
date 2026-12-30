@@ -5,6 +5,15 @@ All notable changes to the `tuneshine-windows` desktop companion will be documen
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.19] - 2026-12-29
+
+### Fixed
+- A stop that doesn't reach the hub or display is sent again until it does, and heartbeats pause meanwhile, so a paused track no longer stays on the display.
+- Turning off Sync Playback in the dashboard clears the display, as the tray menu already did.
+- Changing the address or mode while something plays clears the display left behind.
+- Setting a program back to neutral also removes rules that match it under another spelling, such as "Spotify" for "Spotify.exe".
+- A clear delay of 0 seconds is no longer shown as 2.0 and overwritten by the next save.
+
 ## [0.3.18] - 2026-12-05
 
 ### Changed

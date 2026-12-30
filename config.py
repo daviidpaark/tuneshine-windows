@@ -11,7 +11,7 @@ from typing import Any, Dict
 logger = logging.getLogger("tuneshine-windows.config")
 
 APP_NAME = "TuneshineWindows"
-APP_VERSION = "0.3.18"
+APP_VERSION = "0.3.19"
 DEFAULT_CONFIG = {
     "hub_url": "http://localhost:8585",
     "mode": "hub",  # "hub" or "direct"
@@ -554,12 +554,12 @@ class Config:
         if not app_id:
             return
         clean_id = app_id.strip()
-        lower_id = clean_id.lower()
 
         self.register_detected_app(clean_id)
 
-        w_list = [x for x in self.whitelist if x.strip().lower() != lower_id]
-        b_list = [x for x in self.blacklist if x.strip().lower() != lower_id]
+        # Rules apply by fuzzy match, so every rule that covers this app has to go, not only one with its exact id
+        w_list = [x for x in self.whitelist if not match_app_names(x, clean_id)]
+        b_list = [x for x in self.blacklist if not match_app_names(x, clean_id)]
 
         state_val = str(state).strip().lower()
         if state_val in ("allow", "whitelist"):

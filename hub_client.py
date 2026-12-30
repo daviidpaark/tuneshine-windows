@@ -3,7 +3,7 @@ import hashlib
 import io
 import json
 import logging
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Tuple
 import httpx
 from PIL import Image, ImageOps
 
@@ -37,12 +37,20 @@ class HubClient:
         self.last_sent_hash: Optional[str] = None
         self.is_currently_playing = False
         self.last_error: Optional[str] = None
+        self._stop_pending = False
+        # Target left behind while it was still showing a track, as (url, params)
+        self._previous_target: Optional[Tuple[str, Optional[Dict[str, str]]]] = None
 
     def update_url(self, hub_url: str, mode: Optional[str] = None):
+        old_target = (self.hub_url, self._hub_params)
         self.hub_url = hub_url.rstrip("/")
         if mode:
             self.mode = mode.lower()
         self.last_sent_hash = None
+        if self.is_currently_playing and old_target != (self.hub_url, self._hub_params):
+            self._previous_target = old_target
+            self.is_currently_playing = False
+            self._stop_pending = False
         logger.info(f"Target URL updated to: {self.hub_url} (mode: {self.mode})")
 
     async def close(self):
@@ -52,6 +60,19 @@ class HubClient:
     def _hub_params(self) -> Optional[Dict[str, str]]:
         """Identifies this client to Tuneshine Hub so it gets its own playback slot; the device gets no parameters."""
         return {"source": HUB_SOURCE} if self.mode == "hub" else None
+
+    async def _clear_previous_target(self):
+        """Clears a target the user switched away from. Tried once and always before the new target gets anything,
+        since both can lead to the same display."""
+        if self._previous_target is None:
+            return
+        (url, params), self._previous_target = self._previous_target, None
+        try:
+            resp = await self.client.delete(f"{url}/image", params=params, timeout=5.0)
+            if not 200 <= resp.status_code < 300:
+                logger.warning(f"Previous target ({url}) responded to DELETE with {resp.status_code}")
+        except (httpx.RequestError, httpx.InvalidURL) as e:
+            logger.warning(f"Could not clear the previous target ({url}): {e}")
 
     @staticmethod
     def _compute_hash(image_bytes: bytes, metadata: Dict[str, Any]) -> str:
@@ -74,6 +95,9 @@ class HubClient:
         if not image_bytes:
             logger.warning("Attempted to send playing state without image bytes")
             return False
+
+        await self._clear_previous_target()
+        target = (self.hub_url, self._hub_params)
 
         metadata = {
             "trackName": title,
@@ -110,8 +134,13 @@ class HubClient:
                 resp = await self.client.post(url, files=files, data=data, params=self._hub_params)
 
             if 200 <= resp.status_code < 300:
+                if target != (self.hub_url, self._hub_params):
+                    # The settings changed while this was on its way to the old target
+                    self._previous_target = target
+                    return False
                 self.last_sent_hash = payload_hash
                 self.is_currently_playing = True
+                self._stop_pending = False
                 self.last_error = None
                 target_label = "Tuneshine" if self.mode == "direct" else "Hub"
                 logger.info(f"Successfully pushed to {target_label}: '{title}' by '{artist}' ({len(image_bytes)} bytes)")
@@ -127,14 +156,19 @@ class HubClient:
 
     async def send_stopped(self) -> bool:
         """Notifies Tuneshine Hub that playback has stopped/paused."""
+        await self._clear_previous_target()
         if not self.is_currently_playing:
             return True
 
+        # No heartbeats until this goes through, so the hub's own timeout can clear the display meanwhile. The hash is
+        # dropped first because a request that fails or is cancelled may still have reached the target.
+        self._stop_pending = True
+        self.last_sent_hash = None
         try:
             resp = await self.client.delete(f"{self.hub_url}/image", params=self._hub_params)
             if 200 <= resp.status_code < 300:
                 self.is_currently_playing = False
-                self.last_sent_hash = None
+                self._stop_pending = False
                 self.last_error = None
                 logger.info("Successfully sent STOP to Hub")
                 return True
@@ -149,7 +183,7 @@ class HubClient:
 
     async def send_heartbeat(self) -> bool:
         """Sends a lightweight heartbeat ping to the Hub to refresh the watchdog timer."""
-        if self.mode != "hub" or not self.is_currently_playing:
+        if self.mode != "hub" or not self.is_currently_playing or self._stop_pending:
             return True
 
         try:

@@ -10,6 +10,13 @@ from media_listener import TrackInfo
 from generate_icon import generate_square_icon
 
 
+def setUpModule():
+    # Saving settings registers autostart, which must never reach the real registry from a test
+    registry = patch.object(Config, "sync_autostart_registry")
+    registry.start()
+    unittest.addModuleCleanup(registry.stop)
+
+
 class TestTuneshineWindows(unittest.TestCase):
     def test_config_defaults_and_properties(self):
         import tempfile
@@ -731,6 +738,143 @@ class TestTuneshineWindows(unittest.TestCase):
             listener._on_media_properties_changed(mock_s, None)
             asyncio.run(listener.check_current_media(trigger="props_changed"))
             listener._read_thumbnail.assert_awaited_once()
+
+    @staticmethod
+    def _app(**config):
+        """The app's sync logic without its window, tray, media listener or exit hooks."""
+        from main import TuneshineWindowsApp
+        app = TuneshineWindowsApp.__new__(TuneshineWindowsApp)
+        app.config = MagicMock(**{"enabled": True, "clear_delay": 0.0, "service_name": "Spotify", **config})
+        app.hub_client = HubClient("http://fake-hub:8585")
+        app.dashboard, app.tray, app.listener = MagicMock(), MagicMock(), MagicMock()
+        app.listener.check_current_media = AsyncMock()
+        app._loop = asyncio.get_running_loop()
+        app._clear_timer_task = app._retry_handle = None
+        return app
+
+    PLAYING = dict(is_playing=True, title="Title", artist="Artist", album="Album", thumbnail_bytes=b"png", app_id="Spotify.exe")
+
+    def test_failed_stop_is_retried_without_heartbeats(self):
+        async def run_test():
+            app = self._app()
+            ok, bad = MagicMock(status_code=200), MagicMock(status_code=503, text="")
+            app.hub_client.client.post = AsyncMock(return_value=ok)
+            app.hub_client.client.delete = AsyncMock(side_effect=[bad, bad, ok])
+            await app.on_media_update(TrackInfo(**self.PLAYING))
+            with patch("main.PUSH_RETRY_SECONDS", 0.05):
+                await app.on_media_update(TrackInfo(**{**self.PLAYING, "is_playing": False}))
+                await asyncio.sleep(0.02)
+                posts = app.hub_client.client.post.await_count
+                await app.hub_client.send_heartbeat()
+                self.assertEqual(app.hub_client.client.post.await_count, posts)
+                await asyncio.wait_for(app._clear_timer_task, 2)
+            self.assertEqual(app.hub_client.client.delete.await_count, 3)
+            self.assertFalse(app.hub_client.is_currently_playing)
+            await app.hub_client.close()
+
+        asyncio.run(run_test())
+
+    def test_resuming_after_a_failed_stop_sends_the_track_again(self):
+        async def run_test():
+            app = self._app()
+            app.hub_client.client.post = AsyncMock(return_value=MagicMock(status_code=200))
+            app.hub_client.client.delete = AsyncMock(return_value=MagicMock(status_code=503, text=""))
+            await app.on_media_update(TrackInfo(**self.PLAYING))
+            await app.on_media_update(TrackInfo(**{**self.PLAYING, "is_playing": False}))
+            await asyncio.sleep(0.02)
+            await app.on_media_update(TrackInfo(**self.PLAYING))
+            self.assertEqual(app.hub_client.client.post.await_count, 2)
+            await asyncio.sleep(0)
+            self.assertTrue(app._clear_timer_task.cancelled())
+            await app.hub_client.close()
+
+        asyncio.run(run_test())
+
+    def test_turning_sync_off_clears_the_display(self):
+        async def run_test():
+            for turn_off in (
+                lambda app: app.on_toggle_enabled(False),
+                lambda app: (setattr(app.config, "enabled", False), app.on_config_changed()),
+            ):
+                app = self._app()
+                app.hub_client.client.post = AsyncMock(return_value=MagicMock(status_code=200))
+                app.hub_client.client.delete = AsyncMock(return_value=MagicMock(status_code=200))
+                await app.on_media_update(TrackInfo(**self.PLAYING))
+                turn_off(app)
+                await asyncio.sleep(0.05)
+                app.hub_client.client.delete.assert_awaited_once()
+                self.assertFalse(app.hub_client.is_currently_playing)
+                await app.hub_client.close()
+
+        asyncio.run(run_test())
+
+    def test_turning_sync_off_during_an_upload_clears_the_display(self):
+        async def run_test():
+            app = self._app()
+
+            async def slow_post(*args, **kwargs):
+                app.config.enabled = False
+                return MagicMock(status_code=200)
+
+            app.hub_client.client.post = slow_post
+            app.hub_client.client.delete = AsyncMock(return_value=MagicMock(status_code=200))
+            await app.on_media_update(TrackInfo(**self.PLAYING))
+            await asyncio.sleep(0.05)
+            app.hub_client.client.delete.assert_awaited_once()
+            await app.hub_client.close()
+
+        asyncio.run(run_test())
+
+    def test_changing_target_clears_the_old_one_first(self):
+        async def run_test():
+            client = HubClient("http://192.168.1.100:8585", mode="hub")
+            calls = []
+
+            def respond(verb):
+                async def call(url, **kwargs):
+                    calls.append((verb, url, kwargs.get("params")))
+                    return MagicMock(status_code=200)
+                return call
+
+            client.client.post, client.client.delete = respond("POST"), respond("DELETE")
+            art = generate_square_icon(size=64)
+            import io
+            buf = io.BytesIO()
+            art.save(buf, format="PNG")
+            await client.send_playing(buf.getvalue(), "Title", "Artist", "Album")
+
+            client.update_url("http://192.168.1.100:8585", mode="hub")
+            self.assertTrue(client.is_currently_playing, "saving an unrelated setting keeps the session")
+
+            client.update_url("http://192.168.1.50", mode="direct")
+            await client.send_playing(buf.getvalue(), "Title", "Artist", "Album")
+            self.assertEqual(calls[1:], [
+                ("DELETE", "http://192.168.1.100:8585/image", {"source": "windows"}),
+                ("POST", "http://192.168.1.50/image", None),
+            ])
+
+            # Nothing playing any more: a stop still clears the target left behind
+            client.update_url("http://192.168.1.100:8585", mode="hub")
+            await client.send_stopped()
+            self.assertEqual(calls[3:], [("DELETE", "http://192.168.1.50/image", None)])
+            await client.close()
+
+        asyncio.run(run_test())
+
+    def test_unblocking_removes_rules_with_another_spelling(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = Config(custom_path=Path(tmpdir) / "config.json")
+            cfg.filter_mode = "block"
+            cfg.blocked_apps = ["Spotify", "vlc.exe"]
+            cfg.set_app_filter_state("Spotify.exe", "neutral")
+            self.assertTrue(cfg.is_app_allowed("Spotify.exe"))
+            self.assertEqual(cfg.blocked_apps, ["vlc.exe"])
+
+    def test_dashboard_keeps_a_zero_clear_delay(self):
+        import ui_webview
+        self.assertIn("init.config.clear_delay ?? 2.0", ui_webview.HTML_TEMPLATE)
 
     def test_hub_source_param_only_in_hub_mode(self):
         self.assertEqual(HubClient("http://hub:8585", mode="hub")._hub_params, {"source": "windows"})

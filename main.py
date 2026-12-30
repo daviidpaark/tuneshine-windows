@@ -100,21 +100,31 @@ class TuneshineWindowsApp:
             track_summary=self.listener.current_track.summary,
         )
         if self._loop and self._loop.is_running():
+            if not self.config.enabled:
+                self._loop.call_soon_threadsafe(self._schedule_stop, 0.0)
             asyncio.run_coroutine_threadsafe(self.listener.check_current_media(trigger="config_changed"), self._loop)
 
     def on_toggle_enabled(self, enabled: bool):
         self.config.enabled = enabled
-        if not enabled and self._loop:
-            if self._retry_handle:
-                self._retry_handle.cancel()
-                self._retry_handle = None
-            asyncio.run_coroutine_threadsafe(self.hub_client.send_stopped(), self._loop)
         self.on_config_changed()
 
     def _cancel_retry(self):
         if self._retry_handle is not None:
             self._retry_handle.cancel()
             self._retry_handle = None
+
+    def _schedule_stop(self, delay: float):
+        """Clears the display after `delay`, trying again until the target confirms or playback resumes."""
+        self._cancel_retry()
+        if self._clear_timer_task and not self._clear_timer_task.done():
+            self._clear_timer_task.cancel()
+
+        async def stop():
+            await asyncio.sleep(delay)
+            while not await self.hub_client.send_stopped():
+                await asyncio.sleep(PUSH_RETRY_SECONDS)
+
+        self._clear_timer_task = asyncio.create_task(stop())
 
     async def on_media_update(self, track: TrackInfo):
         """Called whenever Windows media session changes."""
@@ -138,6 +148,10 @@ class TuneshineWindowsApp:
                 item_id=f"{track.artist}-{track.title}",
             )
             self._cancel_retry()
+            if not self.config.enabled:
+                # Sync was turned off while this was being sent
+                self._schedule_stop(0.0)
+                return
             if not success and self._loop:
                 # The listener only reports changes, so have it report this track again once the target may be back
                 self._retry_handle = self._loop.call_later(PUSH_RETRY_SECONDS, self.listener.invalidate_state)
@@ -149,18 +163,7 @@ class TuneshineWindowsApp:
                 hub_error=self.hub_client.last_error if not success else None,
             )
         else:
-            self._cancel_retry()
-            async def delayed_clear():
-                try:
-                    await asyncio.sleep(self.config.clear_delay)
-                    await self.hub_client.send_stopped()
-                except asyncio.CancelledError:
-                    pass
-
-            if self._clear_timer_task and not self._clear_timer_task.done():
-                self._clear_timer_task.cancel()
-
-            self._clear_timer_task = asyncio.create_task(delayed_clear())
+            self._schedule_stop(self.config.clear_delay)
             is_paused = bool(track.title)
 
             self.tray.update_state(
